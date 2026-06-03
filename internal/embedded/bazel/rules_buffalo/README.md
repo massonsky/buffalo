@@ -157,6 +157,7 @@ buffalo_proto_gen(
     config = "buffalo.yaml",
     languages = ["go", "python"],
     out = "generated",  # keep aligned with output.base_dir in buffalo.yaml
+    tags = ["manual"],  # also applied to the private compile target
 )
 ```
 
@@ -171,7 +172,32 @@ With `srcs`, `buffalo_proto_gen` creates a private
 `<name>_compile` target that uses the same hermetic toolchain as
 `buffalo_proto_compile`. `bazel run` builds that target, then copies the
 compiled tree artifact from `bazel-bin` into the source-tree directory from
-`output.base_dir`.
+`output.base_dir`. Files are copied by content, not `copy2`, so read-only
+permissions from Bazel's output tree are not propagated into the source tree.
+Existing generated files are updated only when their bytes differ, and a
+read-only destination file is made user-writable before overwrite.
+
+Copy mode also supports byte-level postprocessing before comparison/write:
+
+```python
+buffalo_proto_gen(
+    name = "buffalo_gen",
+    srcs = glob(["proto/**/*.proto"]),
+    config = "buffalo.yaml",
+    languages = ["rust"],
+    tonic_version = "0.14",
+)
+```
+
+`tonic_version = "0.14"` expands to these compatibility replacements:
+
+```python
+postprocess_replacements = [
+    "tonic::body::BoxBody=tonic::body::Body",
+    "tonic::codec::ProstCodec=tonic_prost::ProstCodec",
+    "empty_body()=tonic::body::Body::empty()",
+]
+```
 
 ## Attributes
 
@@ -183,6 +209,8 @@ compiled tree artifact from `bazel-bin` into the source-tree directory from
 - `out` (`string`, default: `"generated"`): Bazel tree artifact name; keep it aligned with `output.base_dir` in `buffalo.yaml`
 - `compile_target` (`label`, optional): existing `buffalo_proto_compile` target to copy from
 - `compile_out` (`string`, optional): path under `bazel-bin`; defaults to the package path plus `out`
+- `postprocess_replacements` (`string_list`, default: `[]`): copy-mode `from=to` byte replacements applied before writing generated files
+- `tonic_version` (`string`, optional): Rust tonic compatibility mode; currently supports `"0.14"`
 - `verbose` (`bool`, default: `False`): enable verbose output
 
 ## Providers

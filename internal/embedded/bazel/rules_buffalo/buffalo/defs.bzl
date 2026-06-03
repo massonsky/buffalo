@@ -29,6 +29,12 @@ BuffaloProtoInfo = provider(
 def _sh_quote(value):
     return "'{}'".format(value.replace("'", "'\\''"))
 
+_TONIC_014_REPLACEMENTS = [
+    "tonic::body::BoxBody=tonic::body::Body",
+    "tonic::codec::ProstCodec=tonic_prost::ProstCodec",
+    "empty_body()=tonic::body::Body::empty()",
+]
+
 # ── buffalo_proto_compile (hermetic rule) ─────────────────────────────────────
 
 def _buffalo_proto_compile_impl(ctx):
@@ -408,6 +414,8 @@ def buffalo_proto_gen(
     copy_from_bazel_bin = None,
     compile_target = None,
     compile_out = None,
+    postprocess_replacements = [],
+    tonic_version = None,
     extra_args = [],
     visibility = None,
     **kwargs):
@@ -441,6 +449,10 @@ def buffalo_proto_gen(
         compile_target: Existing compile target to build before copying.
         compile_out: Path under bazel-bin to copy from. Defaults to the package
             path plus `out`.
+        postprocess_replacements: Optional copy-mode byte replacements expressed
+            as `from=to` strings and applied before comparing/writing files.
+        tonic_version: Optional Rust tonic compatibility mode. Currently
+            supports `"0.14"`.
         extra_args: Additional CLI arguments for `buffalo build`.
         visibility: Bazel visibility.
     """
@@ -450,12 +462,26 @@ def buffalo_proto_gen(
     if srcs != None and compile_target != None:
         fail("buffalo_proto_gen: use either srcs or compile_target, not both")
 
+    replacements = list(postprocess_replacements)
+    if tonic_version != None:
+        if tonic_version != "0.14":
+            fail("buffalo_proto_gen: tonic_version currently supports only \"0.14\"")
+        replacements.extend(_TONIC_014_REPLACEMENTS)
+    if replacements and not copy_from_bazel_bin:
+        fail("buffalo_proto_gen: postprocess replacements require copy_from_bazel_bin mode")
+    for replacement in replacements:
+        if type(replacement) != "string":
+            fail("buffalo_proto_gen: postprocess_replacements entries must be strings")
+        if replacement.find("=") < 0:
+            fail("buffalo_proto_gen: postprocess_replacements entries must use from=to syntax")
+
     package_name = native.package_name()
     if compile_out == None:
         compile_out = out if package_name == "" else package_name + "/" + out
 
     if srcs != None:
         compile_name = name + "_compile"
+        compile_tags = kwargs.get("tags", [])
         buffalo_proto_compile(
             name = compile_name,
             srcs = srcs,
@@ -465,6 +491,7 @@ def buffalo_proto_gen(
             import_paths = import_paths,
             deps = deps,
             out = out,
+            tags = compile_tags,
             visibility = ["//visibility:private"],
         )
         compile_target = "//{}:{}".format(package_name, compile_name) if package_name else "//:{}".format(compile_name)
@@ -474,6 +501,8 @@ def buffalo_proto_gen(
         args.extend(["--copy-from-bazel-bin", compile_out])
         if compile_target:
             args.extend(["--build-target", compile_target])
+        for replacement in replacements:
+            args.extend(["--postprocess-replacement", replacement])
     for lang in languages:
         args.extend(["-l", lang])
     for p in proto_paths:
