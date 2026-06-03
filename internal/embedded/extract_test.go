@@ -216,13 +216,13 @@ func TestBazelRules_RunTargetUsesHermeticCompileOutput(t *testing.T) {
 	for _, want := range []string{
 		`srcs = None`,
 		`copy_from_bazel_bin = None`,
-			`copy_from_bazel_bin = srcs != None or compile_target != None`,
-			`buffalo_proto_compile(`,
-			`name = compile_name`,
-			`compile_target = "//{}:{}".format(package_name, compile_name) if package_name else "//:{}".format(compile_name)`,
-			`args.extend(["--build-target", compile_target])`,
-			`data.append(compile_target)`,
-		} {
+		`copy_from_bazel_bin = srcs != None or compile_target != None`,
+		`buffalo_proto_compile(`,
+		`name = compile_name`,
+		`compile_target = "//{}:{}".format(package_name, compile_name) if package_name else "//:{}".format(compile_name)`,
+		`args.extend(["--build-target", compile_target])`,
+		`data.append(compile_target)`,
+	} {
 		if !strings.Contains(content, want) {
 			t.Fatalf("buffalo_proto_gen should build a hermetic compile target before bazel run copy mode: missing %q", want)
 		}
@@ -234,17 +234,17 @@ func TestBazelRules_RunTargetUsesHermeticCompileOutput(t *testing.T) {
 	}
 	runnerContent := string(runner)
 	for _, want := range []string{
-			`path or "generated"`,
-			`--copy-from-bazel-bin`,
-			`parser.add_argument("--build-target", default="")`,
-			`def _run_bazel_build(root: str, target: str) -> None:`,
-			`cmd = ["bazel", "build", target]`,
-			`_run_bazel_build(root, known.build_target)`,
-			`src_dir = os.path.join(root, "bazel-bin", known.copy_from_bazel_bin)`,
-			`dst_rel = _read_output_dir(config_path)`,
-		`def _copy_new_files(src_dir: str, dst_dir: str) -> tuple[int, int]:`,
-		`if os.path.exists(dst_file):`,
-		`skipped_existing=`,
+		`path or "generated"`,
+		`--copy-from-bazel-bin`,
+		`parser.add_argument("--build-target", default="")`,
+		`def _run_bazel_build(root: str, target: str) -> None:`,
+		`cmd = ["bazel", "build", target]`,
+		`_run_bazel_build(root, known.build_target)`,
+		`src_dir = os.path.join(root, "bazel-bin", known.copy_from_bazel_bin)`,
+		`dst_rel = _read_output_dir(config_path)`,
+		`def _copy_generated_files(`,
+		`_write_file_bytes(dst_file, src_data)`,
+		`skipped_unchanged=`,
 	} {
 		if !strings.Contains(runnerContent, want) {
 			t.Fatalf("gen_runner.py should copy Bazel output into config output dir: missing %q", want)
@@ -253,10 +253,72 @@ func TestBazelRules_RunTargetUsesHermeticCompileOutput(t *testing.T) {
 	for _, forbidden := range []string{
 		`shutil.rmtree(dst_dir)`,
 		`shutil.copytree(src_entry, dst_entry)`,
+		`shutil.copy2(src_file, dst_file)`,
 	} {
 		if strings.Contains(runnerContent, forbidden) {
 			t.Fatalf("gen_runner.py must not replace existing config output dir contents: found %q", forbidden)
 		}
+	}
+}
+
+func TestBazelRules_RunTargetPropagatesTagsToPrivateCompile(t *testing.T) {
+	defs, err := BazelFS.ReadFile("bazel/rules_buffalo/buffalo/defs.bzl")
+	if err != nil {
+		t.Fatalf("failed to read embedded defs.bzl: %v", err)
+	}
+	content := string(defs)
+	for _, want := range []string{
+		`compile_tags = kwargs.get("tags", [])`,
+		`tags = compile_tags`,
+		`visibility = ["//visibility:private"]`,
+	} {
+		if !strings.Contains(content, want) {
+			t.Fatalf("buffalo_proto_gen should propagate tags to its private compile target: missing %q", want)
+		}
+	}
+}
+
+func TestBazelRules_RunTargetCopyModeIsWritableAndTransformable(t *testing.T) {
+	defs, err := BazelFS.ReadFile("bazel/rules_buffalo/buffalo/defs.bzl")
+	if err != nil {
+		t.Fatalf("failed to read embedded defs.bzl: %v", err)
+	}
+	defsContent := string(defs)
+	for _, want := range []string{
+		`postprocess_replacements = []`,
+		`tonic_version = None`,
+		`_TONIC_014_REPLACEMENTS = [`,
+		`"tonic::body::BoxBody=tonic::body::Body"`,
+		`"tonic::codec::ProstCodec=tonic_prost::ProstCodec"`,
+		`"empty_body()=tonic::body::Body::empty()"`,
+		`args.extend(["--postprocess-replacement", replacement])`,
+	} {
+		if !strings.Contains(defsContent, want) {
+			t.Fatalf("defs.bzl should expose copy-mode postprocess and tonic compatibility: missing %q", want)
+		}
+	}
+
+	runner, err := BazelFS.ReadFile("bazel/rules_buffalo/buffalo/gen_runner.py")
+	if err != nil {
+		t.Fatalf("failed to read embedded gen_runner.py: %v", err)
+	}
+	runnerContent := string(runner)
+	for _, want := range []string{
+		`import stat`,
+		`parser.add_argument("--postprocess-replacement", action="append", default=[])`,
+		`def _parse_replacements(raw_replacements: list[str]) -> list[tuple[bytes, bytes]]:`,
+		`def _make_user_writable(path: str) -> None:`,
+		`os.chmod(path, mode | stat.S_IWUSR)`,
+		`with open(src_file, "rb") as fh:`,
+		`src_data = _apply_replacements(fh.read(), replacements)`,
+		`with open(path, "wb") as fh:`,
+	} {
+		if !strings.Contains(runnerContent, want) {
+			t.Fatalf("gen_runner.py should copy by bytes, keep outputs writable, and apply postprocess replacements: missing %q", want)
+		}
+	}
+	if strings.Contains(runnerContent, `import shutil`) {
+		t.Fatal("gen_runner.py should not use shutil copy helpers that can preserve read-only Bazel output modes")
 	}
 }
 

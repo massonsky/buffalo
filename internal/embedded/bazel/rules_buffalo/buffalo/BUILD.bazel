@@ -1,4 +1,4 @@
-load("@rules_python//python:defs.bzl", "py_binary")
+load("@rules_python//python:defs.bzl", "py_binary", "py_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -6,6 +6,20 @@ py_binary(
     name = "gen_runner",
     srcs = ["gen_runner.py"],
     main = "gen_runner.py",
+)
+
+py_test(
+    name = "gen_runner_test",
+    srcs = [
+        "gen_runner.py",
+        "gen_runner_test.py",
+    ],
+)
+
+py_test(
+    name = "defs_test",
+    srcs = ["defs_test.py"],
+    data = ["defs.bzl"],
 )
 
 exports_files([

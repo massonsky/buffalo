@@ -6,7 +6,7 @@ using BUILD_WORKSPACE_DIRECTORY (set by `bazel run`).
 import argparse
 import os
 import re
-import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -66,8 +66,47 @@ def _read_output_dir(config_path: str) -> str:
     return "generated"
 
 
-def _copy_new_files(src_dir: str, dst_dir: str) -> tuple[int, int]:
+def _parse_replacements(raw_replacements: list[str]) -> list[tuple[bytes, bytes]]:
+    replacements = []
+    for raw in raw_replacements:
+        old, sep, new = raw.partition("=")
+        if not sep or old == "":
+            raise ValueError(f"invalid replacement {raw!r}: expected from=to")
+        replacements.append((old.encode("utf-8"), new.encode("utf-8")))
+    return replacements
+
+
+def _apply_replacements(data: bytes, replacements: list[tuple[bytes, bytes]]) -> bytes:
+    for old, new in replacements:
+        data = data.replace(old, new)
+    return data
+
+
+def _make_user_writable(path: str) -> None:
+    try:
+        mode = os.stat(path).st_mode
+    except FileNotFoundError:
+        return
+    if not mode & stat.S_IWUSR:
+        os.chmod(path, mode | stat.S_IWUSR)
+
+
+def _write_file_bytes(path: str, data: bytes) -> None:
+    if os.path.exists(path):
+        _make_user_writable(path)
+    with open(path, "wb") as fh:
+        fh.write(data)
+    _make_user_writable(path)
+
+
+def _copy_generated_files(
+    src_dir: str,
+    dst_dir: str,
+    replacements: list[tuple[bytes, bytes]] = None,
+) -> tuple[int, int, int]:
+    replacements = replacements or []
     copied = 0
+    updated = 0
     skipped = 0
     os.makedirs(dst_dir, exist_ok=True)
 
@@ -82,13 +121,22 @@ def _copy_new_files(src_dir: str, dst_dir: str) -> tuple[int, int]:
         for filename in filenames:
             src_file = os.path.join(current_root, filename)
             dst_file = os.path.join(dst_root, filename)
-            if os.path.exists(dst_file):
-                skipped += 1
-                continue
-            shutil.copy2(src_file, dst_file)
-            copied += 1
+            with open(src_file, "rb") as fh:
+                src_data = _apply_replacements(fh.read(), replacements)
 
-    return copied, skipped
+            if os.path.exists(dst_file):
+                with open(dst_file, "rb") as fh:
+                    dst_data = fh.read()
+                if dst_data == src_data:
+                    skipped += 1
+                    continue
+                _write_file_bytes(dst_file, src_data)
+                updated += 1
+            else:
+                _write_file_bytes(dst_file, src_data)
+                copied += 1
+
+    return copied, updated, skipped
 
 
 def _run_bazel_build(root: str, target: str) -> None:
@@ -164,6 +212,7 @@ def main():
     parser.add_argument("--config", default="buffalo.yaml")
     parser.add_argument("--copy-from-bazel-bin", default="")
     parser.add_argument("--build-target", default="")
+    parser.add_argument("--postprocess-replacement", action="append", default=[])
     known, _ = parser.parse_known_args(sys.argv[1:])
 
     if known.copy_from_bazel_bin:
@@ -185,10 +234,16 @@ def main():
             print("buffalo: hint: build compile target first (e.g. //:buffalo_compile)")
             sys.exit(1)
 
-        copied, skipped = _copy_new_files(src_dir, dst_dir)
+        try:
+            replacements = _parse_replacements(known.postprocess_replacement)
+        except ValueError as exc:
+            print("buffalo: error:", exc)
+            sys.exit(2)
+
+        copied, updated, skipped = _copy_generated_files(src_dir, dst_dir, replacements)
         print(
             "buffalo: copied generated files from bazel-bin to config output dir "
-            f"(copied={copied}, skipped_existing={skipped})"
+            f"(copied={copied}, updated={updated}, skipped_unchanged={skipped})"
         )
         sys.exit(0)
 
